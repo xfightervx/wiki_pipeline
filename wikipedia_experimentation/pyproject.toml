@@ -1,0 +1,14 @@
+[project]
+name = "wikipedia-experimentation"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "indexed-bzip2>=1.7.0",
+    "lancedb>=0.29.2",
+    "mwparserfromhell>=0.7.2",
+    "pandas>=2.3.3",
+    "pyarrow>=23.0.1",
+    "tiktoken>=0.12.0",
+]
