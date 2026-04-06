@@ -2,7 +2,7 @@
 This project aims to extract the textual content of wikipedia data monthly in an efficent way and 
 then embedding it into two types of embeddings to be queried later on
 
-to run the project you should have installed [https://docs.astral.sh/uv/getting-started/installation/](uv) 
+to run the project you should have installed [uv](https://docs.astral.sh/uv/getting-started/installation/) 
 
 each folder should have it own envirement for dependency reasons.
 you then have to install the dependancies 
