@@ -4,7 +4,7 @@ import pyarrow.parquet as pq
 import xml.etree.ElementTree as ET
 import pandas as pd
 from multiprocessing import Process, Queue, cpu_count, current_process
-import lancedb
+# import lancedb
 import numpy as np
 from itertools import zip_longest
 import io
@@ -17,24 +17,27 @@ import pyspark.sql.functions as F
 CPU_COUNT = cpu_count()
 
 RAW_SCHEMA = pa.schema([
-    ("page_id", pa.int32()),
-    ("title", pa.string()),
-    ("revision_id", pa.int32()),
-    ("parent_revision_id", pa.int32()),
-    ("revision_date", pa.date32()),
-    ("revision_time", pa.time64("us")),
-    ("contributor_id", pa.int32()),
-    ("contributor_username", pa.string()),
-    ("comment", pa.string()),
-    ("origin", pa.int32()),
-    ("text", pa.string())
+    ("None_id", pa.string()),
+    ("None_ns", pa.string()),
+    ("None_title", pa.string()),
+    ("page_comment", pa.string()),
+    ("page_format", pa.string()),
+    ("page_id", pa.string()),
+    ("page_model", pa.string()),
+    ("page_origin", pa.string()),
+    ("page_parentid", pa.string()),
+    ("page_sha1", pa.string()),
+    ("page_text", pa.string()),
+    ("page_timestamp", pa.string()),
+    ("revision_id", pa.string()),
+    ("revision_username", pa.string())
 ])
 
 COLUMNS = ['None_title', 'None_ns', 'None_id', 'page_id', 'page_parentid',
                'page_timestamp', 'revision_username', 'revision_id', 'page_comment',
                'page_origin', 'page_model', 'page_format', 'page_text', 'page_sha1',
                'revision_ip']
-CHUNK_SIZE = 1<<9
+CHUNK_SIZE = 10**7
 
 def one_shot_decompression(filepath : str) -> bytes:
     """
@@ -119,7 +122,7 @@ def flatten(root : ET.Element, parrent : str | None = None) -> dict[str,str] :
 
 
 def get_streams(filepath: str) -> list[int]:
-    indexes = one_shot_decompression(filepath).decode().split("/n")
+    indexes = one_shot_decompression(filepath).decode().split("\n")
     return list(set([int(i.split(":")[0]) for i in indexes if i]))
 
 
@@ -176,37 +179,37 @@ def fit_schema(df : pd.DataFrame) -> pd.DataFrame :
     df = df.drop(["None_id","page_timestamp","revision_datetime","None_title","page_parentid","revision_username","page_comment","page_origin","page_text"],axis=1)
     return df
 
-def feed_to_db(table : lancedb.Table , filepath: str, ranges, stream_per_batch: int = 1) -> None:
-    num_of_streams = len(ranges)
-    i = 0
-    batch = 1
-    while i < num_of_streams:
-        rows = dict()
-        old_count = table.count_rows()
-        for k in range(stream_per_batch):
-            if i+k >= num_of_streams:
-                break
-            new_dict = process_data(filepath, ranges[i+k][0], ranges[i+k][1])
-            for k in new_dict.keys():
-                if rows.get(k,0):
-                    rows[k].extend(new_dict[k])
-                else:
-                    rows[k] = new_dict[k]
-        df = pd.DataFrame.from_dict(rows)
-        df_fitted = fit_schema(df)
-        table.add(df_fitted)
-        new_count = table.count_rows()
-        print(f"One batch {batch} added  {new_count-old_count} rows")
-        i+= stream_per_batch
-        batch+=1
-    # for i,ran in enumerate(ranges):
-    #     old_count = table.count_rows()
-    #     df = process_data(filepath, ran[0], ran[1])
-    #     df_fitted = fit_schema(df)
-    #     table.add(df_fitted)
-    #     new_count = table.count_rows()
-    #     print(f"One batch {i} added  {new_count-old_count} rows")
-   
+# def feed_to_db(table : lancedb.Table , filepath: str, ranges, stream_per_batch: int = 1) -> None:
+#     num_of_streams = len(ranges)
+#     i = 0
+#     batch = 1
+#     while i < num_of_streams:
+#         rows = dict()
+#         old_count = table.count_rows()
+#         for k in range(stream_per_batch):
+#             if i+k >= num_of_streams:
+#                 break
+#             new_dict = process_data(filepath, ranges[i+k][0], ranges[i+k][1])
+#             for k in new_dict.keys():
+#                 if rows.get(k,0):
+#                     rows[k].extend(new_dict[k])
+#                 else:
+#                     rows[k] = new_dict[k]
+#         df = pd.DataFrame.from_dict(rows)
+#         df_fitted = fit_schema(df)
+#         table.add(df_fitted)
+#         new_count = table.count_rows()
+#         print(f"One batch {batch} added  {new_count-old_count} rows")
+#         i+= stream_per_batch
+#         batch+=1
+#     # for i,ran in enumerate(ranges):
+#     #     old_count = table.count_rows()
+#     #     df = process_data(filepath, ran[0], ran[1])
+#     #     df_fitted = fit_schema(df)
+#     #     table.add(df_fitted)
+#     #     new_count = table.count_rows()
+#     #     print(f"One batch {i} added  {new_count-old_count} rows")
+#
 def multiprocess_feed_to_db(table, filepath, ranges, stream_per_batch=1):
     number_cpu = cpu_count()
     q_in = Queue()
