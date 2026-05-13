@@ -1,11 +1,13 @@
 from pyspark.sql.session import  SparkSession
 from pyspark.sql.types import *
 import pyspark.sql.functions as F
+from pyspark.ml.linalg import Vector
 import pyspark
-import pyarrow.parquet as pq
+import tiktoken
 import pyarrow as pa
 import pathlib
 from extraction_pipeline.utils import RAW_SCHEMA
+from processing_pipeline.utils import ref_processing, count_tokens, parse_sections, detemplating, arrow_to_spark_schema
 
 def fit_schema(df : pyspark.sql.DataFrame) -> pyspark.sql.DataFrame :
     df = (df
@@ -40,65 +42,7 @@ def fit_schema(df : pyspark.sql.DataFrame) -> pyspark.sql.DataFrame :
           .drop("page_comment")
           .drop("page_origin")
           .drop("page_text"))
-    # df["page_id"] = df["page_id"].replace("", np.nan).fillna("0")
-    # df["page_parentid"] = df["page_parentid"].replace("", np.nan).fillna("0")
-    # df["title"] = df["None_title"]
-    # df["contributor_id"] = df["revision_id"].astype("int")
-    # df["revision_id"] = df["page_id"].astype(int)
-    # df["page_id"] = df["None_id"].astype(int)
-    # df["revision_datetime"] = pd.to_datetime(df["page_timestamp"])
-    # df["revision_date"] = df["revision_datetime"].dt.date
-    # df["revision_time"] = df["revision_datetime"].dt.time
-    # df["parent_revision_id"] = df["page_parentid"].astype("int")
-    # df["contributor_username"] = df["revision_username"]
-    # df["comment"] = df["page_comment"]
-    # df["origin"] = df["page_origin"].astype(int)
-    # df["text"] = df["page_text"]
-    # df = df.drop(["None_id","page_timestamp","revision_datetime","None_title","page_parentid","revision_username","page_comment","page_origin","page_text"],axis=1)
     return df
-def arrow_to_spark_schema(arrow_schema: pa.Schema) -> StructType:
-    type_map = {
-        pa.int8():        ByteType(),
-        pa.int16():       ShortType(),
-        pa.int32():       IntegerType(),
-        pa.int64():       LongType(),
-        pa.uint8():       ShortType(),
-        pa.uint16():      IntegerType(),
-        pa.uint32():      LongType(),
-        pa.uint64():      LongType(),
-        pa.float16():     FloatType(),
-        pa.float32():     FloatType(),
-        pa.float64():     DoubleType(),
-        pa.string():      StringType(),
-        pa.large_string():StringType(),
-        pa.utf8():        StringType(),
-        pa.bool_():       BooleanType(),
-        pa.date32():      DateType(),
-        pa.binary():      BinaryType(),
-        pa.large_binary():BinaryType(),
-    }
-
-    def convert_type(arrow_type):
-        if pa.types.is_timestamp(arrow_type):
-            return TimestampType()
-        if pa.types.is_list(arrow_type):
-            return ArrayType(convert_type(arrow_type.value_type))
-        if pa.types.is_struct(arrow_type):
-            return StructType([
-                StructField(f.name, convert_type(f.type), nullable=True)
-                for f in arrow_type
-            ])
-        if pa.types.is_map(arrow_type):
-            return MapType(convert_type(arrow_type.key_type), convert_type(arrow_type.item_type))
-        if pa.types.is_decimal(arrow_type):
-            return DecimalType(arrow_type.precision, arrow_type.scale)
-        return type_map.get(arrow_type, StringType())  # fallback to StringType
-
-    fields = [
-        StructField(field.name, convert_type(field.type), nullable=field.nullable)
-        for field in arrow_schema
-    ]
-    return StructType(fields)
 
 def read_parquet(filedir: str) -> pyspark.sql.DataFrame:
     paths = [str(path) for path in pathlib.Path(filedir).rglob("*.parquet")]
@@ -115,12 +59,64 @@ def read_parquet(filedir: str) -> pyspark.sql.DataFrame:
 spark = (SparkSession.builder
          .master("local[*]")
          .appName("text_processing")
-         .config("spark.driver.memory", "4g")
+         .config("spark.driver.memory", "1g")
          .config("spark.python.profile", "true")
          .config("spark.pyarrow.enabled", "true")
          .config("spark.sql.execution.arrow.pyspark.enabled", "true")
          .config("spark.log.level", "ERROR")
          .getOrCreate())
 
-df = read_parquet("../data/")
+paragraph_schema = StructType([
+    StructField("text", StringType(), nullable=True),
+    StructField("title", StringType(), nullable=True),
+    StructField("rank", IntegerType(), nullable=True),
+])
+
+@F.udf(returnType=ArrayType(paragraph_schema))
+def process_text(text : str):
+    paragraphes = parse_sections(text)
+    for paragraph in paragraphes:
+        paragraph[0] = detemplating(ref_processing(paragraph[0]))
+        paragraph[0] = "".join(c for c in paragraph[0] if c.isalnum() or c.isspace()).lower()
+    return paragraphes
+
+
+encoder = tiktoken.encoding_for_model("gpt-3.5-turbo")
+
+CHUNK_SIZE = 512
+OVERLAP = 16
+STRIDE = CHUNK_SIZE - OVERLAP
+
+@F.udf(returnType=ArrayType(StringType()))
+def chunk_text(text: str):
+    if text is None:
+        return []
+
+    tokens = encoder.encode(text)
+
+    chunks = []
+
+    for start in range(0, len(tokens), STRIDE):
+        chunk_tokens = tokens[start:start + CHUNK_SIZE]
+
+        if not chunk_tokens:
+            break
+        chunk_text = encoder.decode(chunk_tokens)
+        chunks.append(chunk_text)
+
+        if start + CHUNK_SIZE >= len(tokens):
+            break
+
+    return chunks
+
+df = read_parquet("data/")
 df = fit_schema(df)
+df = df.filter(~F.col("text").startswith("#REDIRECT"))
+df = (df
+      .withColumn("paragraphes", process_text(F.col("text")))
+      .withColumn("paragraphe", F.explode(F.col("paragraphes")))
+      .withColumn("chunks", chunk_text(F.col("paragraphe.text")))
+      .withColumn("chunk", F.explode(F.col("chunks")))
+      )
+print(df.head())
+spark.stop()

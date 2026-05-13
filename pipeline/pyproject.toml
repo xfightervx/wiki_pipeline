@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "beautifulsoup4>=4.14.3",
+    "jupyterlab>=4.5.7",
     "lancedb>=0.30.2",
     "mwparserfromhell==0.3",
     "pandas>=2.3.3",
