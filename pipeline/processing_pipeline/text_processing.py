@@ -1,15 +1,40 @@
 from pyspark.sql.session import  SparkSession
-from pyspark.sql.types import *
+from pyspark.sql.types import StructField, StringType, StructType, ArrayType,IntegerType
 import pyspark.sql.functions as F
+from pyspark.sql import DataFrame
 from pyspark.ml.linalg import Vector
-import pyspark
 import tiktoken
 import pyarrow as pa
 import pathlib
+import re
 from extraction_pipeline.utils import RAW_SCHEMA
 from processing_pipeline.utils import ref_processing, count_tokens, parse_sections, detemplating, arrow_to_spark_schema
 
-def fit_schema(df : pyspark.sql.DataFrame) -> pyspark.sql.DataFrame :
+IGNORE_HEADERS = {
+    "references",
+    "notes",
+    "footnotes",
+    "bibliography",
+    "sources",
+    "further reading",
+    "external links",
+    "see also",
+    "discography",
+    "filmography",
+    "awards",
+    "awards and nominations",
+    "career statistics",
+    "statistics",
+    "episode list",
+    "track listing",
+    "personnel",
+    "cast",
+    "gallery",
+}
+
+DETEMPLATING_REGEX = r"\{\{.*?\}\}|<ref.*?>.*?</ref>|<.*?>"
+
+def fit_schema(df : DataFrame) -> DataFrame :
     df = (df
           .drop("None_ns")
           .drop("page_model")
@@ -44,7 +69,7 @@ def fit_schema(df : pyspark.sql.DataFrame) -> pyspark.sql.DataFrame :
           .drop("page_text"))
     return df
 
-def read_parquet(filedir: str) -> pyspark.sql.DataFrame:
+def read_parquet(filedir: str) -> DataFrame:
     paths = [str(path) for path in pathlib.Path(filedir).rglob("*.parquet")]
     spark_schema = arrow_to_spark_schema(RAW_SCHEMA)
     df1 = (spark
@@ -57,12 +82,13 @@ def read_parquet(filedir: str) -> pyspark.sql.DataFrame:
 
 
 spark = (SparkSession.builder
-         .master("local[*]")
+         .master("local[4]")
          .appName("text_processing")
-         .config("spark.driver.memory", "1g")
+         .config("spark.driver.memory", "4g")
          .config("spark.python.profile", "true")
          .config("spark.pyarrow.enabled", "true")
          .config("spark.sql.execution.arrow.pyspark.enabled", "true")
+         .config("spark.sql.shuffle.partitions", "64")
          .config("spark.log.level", "ERROR")
          .getOrCreate())
 
@@ -71,18 +97,16 @@ paragraph_schema = StructType([
     StructField("title", StringType(), nullable=True),
     StructField("rank", IntegerType(), nullable=True),
 ])
-
 @F.udf(returnType=ArrayType(paragraph_schema))
 def process_text(text : str):
     paragraphes = parse_sections(text)
     for paragraph in paragraphes:
-        paragraph[0] = detemplating(ref_processing(paragraph[0]))
-        paragraph[0] = "".join(c for c in paragraph[0] if c.isalnum() or c.isspace()).lower()
+        paragraph[0] = ref_processing(paragraph[0])
     return paragraphes
 
 
-encoder = tiktoken.encoding_for_model("gpt-3.5-turbo")
-
+local_encoder = tiktoken.encoding_for_model("gpt-3.5-turbo")
+encoder = spark.sparkContext.broadcast(local_encoder)
 CHUNK_SIZE = 512
 OVERLAP = 16
 STRIDE = CHUNK_SIZE - OVERLAP
@@ -92,7 +116,7 @@ def chunk_text(text: str):
     if text is None:
         return []
 
-    tokens = encoder.encode(text)
+    tokens = encoder.value.encode(text)
 
     chunks = []
 
@@ -101,7 +125,7 @@ def chunk_text(text: str):
 
         if not chunk_tokens:
             break
-        chunk_text = encoder.decode(chunk_tokens)
+        chunk_text = encoder.value.decode(chunk_tokens)
         chunks.append(chunk_text)
 
         if start + CHUNK_SIZE >= len(tokens):
@@ -115,8 +139,12 @@ df = df.filter(~F.col("text").startswith("#REDIRECT"))
 df = (df
       .withColumn("paragraphes", process_text(F.col("text")))
       .withColumn("paragraphe", F.explode(F.col("paragraphes")))
+      .filter(~F.col("paragraphe.title").isin(IGNORE_HEADERS))
+      .withColumn("paragraphe.text", F.regexp_replace(F.lower(F.col("paragraphe.text")),r"[^a-zA-Z0-9\s]",""))
+      .withColumn("paragraphe.text", F.regexp_replace(F.col("paragraphe.text"),DETEMPLATING_REGEX,""))
       .withColumn("chunks", chunk_text(F.col("paragraphe.text")))
       .withColumn("chunk", F.explode(F.col("chunks")))
       )
-print(df.head())
+headers = df.select("paragraphe.title").distinct()
+print(headers.count())
 spark.stop()

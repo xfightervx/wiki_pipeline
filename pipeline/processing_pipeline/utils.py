@@ -3,7 +3,13 @@ import pyarrow as pa
 from py4j.protocol import ARRAY_TYPE
 from pyspark.sql.types import ByteType, ShortType, StringType, FloatType, IntegerType, LongType, DoubleType, StructType, \
     StructField, TimestampType, BooleanType, BinaryType, MapType, DateType, StructField, DecimalType, ArrayType
+import mwparserfromhell as mw
+import re
+refs_regex = r"<ref[^\/]*?>.*?<\/ref>|\[\[.*?\]\]"
+first_pattern = re.compile(r"<ref[^\/]*?>.*?<\/ref>")
+ref_pattern = re.compile(refs_regex, re.DOTALL)
 
+header_pattern = re.compile(r"(==.*?==)")
 def arrow_to_spark_schema(arrow_schema: pa.Schema) -> StructType:
     type_map = {
         pa.int8():        ByteType(),
@@ -50,7 +56,6 @@ def arrow_to_spark_schema(arrow_schema: pa.Schema) -> StructType:
 
 
 def parse_sections(text: str) -> list:
-    header_pattern = re.compile(r"(==.*?==)")
     matches = {
         "=start=": (0, 0),
         **{m.group(): (m.start(), m.end()) for m in header_pattern.finditer(text)}
@@ -75,20 +80,24 @@ def parse_sections(text: str) -> list:
 
     return paragraphs
 
+TEMPLATE_RE = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+REF_RE = re.compile(r"<ref.*?>.*?</ref>", re.DOTALL)
+TAG_RE = re.compile(r"<.*?>", re.DOTALL)
+
 def detemplating(text: str) -> str:
-    import mwparserfromhell as mw
-    wikitext = mw.parse(text)
-    return "".join(map(lambda x: str(x), wikitext.filter_text()))
+    # wikitext = mw.parse(text)
+    # return "".join(map(lambda x: str(x), wikitext.filter_text()))
+    text = TEMPLATE_RE.sub("", text)
+    text = REF_RE.sub("", text)
+    text = TAG_RE.sub("", text)
+    return text
+
 
 def count_tokens(self, embedding_model: str):
     import tiktoken
     return len(tiktoken.encoding_for_model(embedding_model).encode(self.text))
 
 def ref_processing(text: str) -> str:
-    import re
-    refs_regex = r"<ref[^\/]*?>.*?<\/ref>|\[\[.*?\]\]"
-    first_pattern = re.compile(r"<ref[^\/]*?>.*?<\/ref>")
-    ref_pattern = re.compile(refs_regex, re.DOTALL)
     refs: list[str] = []
     new_paragraph = []
     last_pos = 0
