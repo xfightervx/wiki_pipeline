@@ -6,6 +6,7 @@ import tiktoken
 import pyarrow as pa
 import pathlib
 import re
+import time
 from extraction_pipeline.utils import RAW_SCHEMA
 from processing_pipeline.utils import ref_processing, parse_sections, detemplating, arrow_to_spark_schema
 
@@ -50,12 +51,12 @@ def read_parquet(filedir: str) -> DataFrame:
     return df1
 
 
-
+start_time = time.time()
 spark = (SparkSession.builder
-         .master("local[4]")
+         .master("local[3]")
          .appName("text_processing")
          .config("spark.driver.memory", "4g")
-         .config("spark.python.profile", "true")
+        #  .config("spark.python.profile", "true")
          .config("spark.pyarrow.enabled", "true")
          .config("spark.sql.execution.arrow.pyspark.enabled", "true")
          .config("spark.sql.shuffle.partitions", "64")
@@ -106,23 +107,30 @@ df = read_parquet("data/")
 df = fit_schema(df)
 df = df.filter(~F.col("text").startswith("#REDIRECT"))
 df = (df
-      .withColumn("page_signature", F.sha2(F.col("text"),256))
+      .withColumn("page_signature", F.sha2(F.col("text"), 256))
       .withColumn("paragraphes", process_text(F.col("text")))
       .withColumn("paragraphe_count", F.size(F.col("paragraphes")))
 )
-df = df.select("*",F.posexplode(F.col("paragraphes")).alias("par_pos","paragraphe"))
+df = df.select("*", F.posexplode(F.col("paragraphes")).alias("par_pos", "paragraphe"))
 df = (df
       .filter(~F.col("paragraphe.title").isin(IGNORE_HEADERS))
-      .withColumn("paragraphe.text", F.regexp_replace(F.lower(F.col("paragraphe.text")),r"[^a-zA-Z0-9\s]",""))
-      .withColumn("paragraphe.text", F.regexp_replace(F.col("paragraphe.text"),DETEMPLATING_REGEX,""))
-    )
-cols_to_drop = ["text","paragraphes","paragraphe_count","par_pos","paragraphe"]
-df_chunk = df.select("page_id","par_pos",
-                     chunk_text(F.col("paragraphe.text")).alias("chunks"))
-df_chunk = df_chunk.select("*", F.posexplode(F.col("chunks")).alias("pos_order","chunk"))
-df = df.drop(*cols_to_drop)
+      .withColumn("paragraphe_clean",
+          F.regexp_replace(
+              F.regexp_replace(F.lower(F.col("paragraphe.text")), r"[^a-zA-Z0-9\s]", ""),
+              DETEMPLATING_REGEX, ""
+          )
+      )
+)
+df = df.cache()
+df.count()
+df_chunk = (df
+    .select("page_id", "par_pos", chunk_text(F.col("paragraphe_clean")).alias("chunks"))
+    .select("*", F.posexplode("chunks").alias("pos_order", "chunk"))
+    .drop("chunks")
+)
+df = df.drop("text", "paragraphes", "paragraphe_count", "par_pos", "paragraphe", "paragraphe_clean")
 df = df.drop_duplicates()
-df_chunk = df_chunk.drop("chunks")
-print(df.schema)
-print(df_chunk.schema)
+print(df.count())      
+print(df_chunk.count()) 
 spark.stop()
+print(time.time() - start_time)
