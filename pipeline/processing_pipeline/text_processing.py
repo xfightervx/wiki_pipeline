@@ -1,47 +1,25 @@
 from pyspark.sql.session import  SparkSession
-from pyspark.sql.types import StructField, StringType, StructType, ArrayType,IntegerType
+from pyspark.sql.types import StructField, StringType, StructType, ArrayType,IntegerType, MapType
 import pyspark.sql.functions as F
 from pyspark.sql import DataFrame
-from pyspark.ml.linalg import Vector
 import tiktoken
 import pyarrow as pa
 import pathlib
 import re
 from extraction_pipeline.utils import RAW_SCHEMA
-from processing_pipeline.utils import ref_processing, count_tokens, parse_sections, detemplating, arrow_to_spark_schema
+from processing_pipeline.utils import ref_processing, parse_sections, detemplating, arrow_to_spark_schema
 
-IGNORE_HEADERS = {
-    "references",
-    "notes",
-    "footnotes",
-    "bibliography",
-    "sources",
-    "further reading",
-    "external links",
-    "see also",
-    "discography",
-    "filmography",
-    "awards",
-    "awards and nominations",
-    "career statistics",
-    "statistics",
-    "episode list",
-    "track listing",
-    "personnel",
-    "cast",
-    "gallery",
-}
+IGNORE_HEADERS = { "references", "notes", "footnotes", "bibliography",
+                   "sources", "further reading", "external links", "see also",
+                     "discography", "filmography", "awards", "awards and nominations",
+                       "career statistics", "statistics", "episode list",
+                         "track listing", "personnel", "cast", "gallery",
+                }
 
 DETEMPLATING_REGEX = r"\{\{.*?\}\}|<ref.*?>.*?</ref>|<.*?>"
 
 def fit_schema(df : DataFrame) -> DataFrame :
-    df = (df
-          .drop("None_ns")
-          .drop("page_model")
-          .drop("page_format")
-          .drop("page_sha1")
-          .drop("revision_ip")
-    )
+    df = df.drop(*["None_ns","page_model","page_format","page_sha1","revision_ip"])
     df = (df
           .withColumn("revision_id", F.when((F.col("revision_id").isNull()) | (F.col("revision_id") == ""), "0").otherwise(F.col("revision_id")))
           .withColumn("page_id", F.when((F.col("page_id").isNull()) | (F.col("page_id") == ""), "0").otherwise(F.col("page_id")))
@@ -57,16 +35,8 @@ def fit_schema(df : DataFrame) -> DataFrame :
           .withColumn("comment", F.col("page_comment"))
           .withColumn("origin", F.col("page_origin").cast("int"))
           .withColumn("text", F.col("page_text")))
-    df = (df
-          .drop("None_id")
-          .drop("page_timestamp")
-          .drop("revision_datetime")
-          .drop("None_title")
-          .drop("page_parentid")
-          .drop("revision_username")
-          .drop("page_comment")
-          .drop("page_origin")
-          .drop("page_text"))
+    df = df.drop(*["None_id","page_timestamp","revision_datetime","None_title","page_parentid","revision_username",
+                   "page_comment","page_origin","page_text"])
     return df
 
 def read_parquet(filedir: str) -> DataFrame:
@@ -110,7 +80,7 @@ encoder = spark.sparkContext.broadcast(local_encoder)
 CHUNK_SIZE = 512
 OVERLAP = 16
 STRIDE = CHUNK_SIZE - OVERLAP
-
+# tried using chonkie but it takes soo much ressources and crashes the systen not recommended
 @F.udf(returnType=ArrayType(StringType()))
 def chunk_text(text: str):
     if text is None:
@@ -119,7 +89,6 @@ def chunk_text(text: str):
     tokens = encoder.value.encode(text)
 
     chunks = []
-
     for start in range(0, len(tokens), STRIDE):
         chunk_tokens = tokens[start:start + CHUNK_SIZE]
 
@@ -137,14 +106,23 @@ df = read_parquet("data/")
 df = fit_schema(df)
 df = df.filter(~F.col("text").startswith("#REDIRECT"))
 df = (df
+      .withColumn("page_signature", F.sha2(F.col("text"),256))
       .withColumn("paragraphes", process_text(F.col("text")))
-      .withColumn("paragraphe", F.explode(F.col("paragraphes")))
+      .withColumn("paragraphe_count", F.size(F.col("paragraphes")))
+)
+df = df.select("*",F.posexplode(F.col("paragraphes")).alias("par_pos","paragraphe"))
+df = (df
       .filter(~F.col("paragraphe.title").isin(IGNORE_HEADERS))
       .withColumn("paragraphe.text", F.regexp_replace(F.lower(F.col("paragraphe.text")),r"[^a-zA-Z0-9\s]",""))
       .withColumn("paragraphe.text", F.regexp_replace(F.col("paragraphe.text"),DETEMPLATING_REGEX,""))
-      .withColumn("chunks", chunk_text(F.col("paragraphe.text")))
-      .withColumn("chunk", F.explode(F.col("chunks")))
-      )
-headers = df.select("paragraphe.title").distinct()
-print(headers.count())
+    )
+cols_to_drop = ["text","paragraphes","paragraphe_count","par_pos","paragraphe"]
+df_chunk = df.select("page_id","par_pos",
+                     chunk_text(F.col("paragraphe.text")).alias("chunks"))
+df_chunk = df_chunk.select("*", F.posexplode(F.col("chunks")).alias("pos_order","chunk"))
+df = df.drop(*cols_to_drop)
+df = df.drop_duplicates()
+df_chunk = df_chunk.drop("chunks")
+print(df.schema)
+print(df_chunk.schema)
 spark.stop()
