@@ -43,17 +43,17 @@ if LATEST_TREATED == latest_date:
 worked = True
 
 try:
-    download_file(WIKI_ARTICLE_URL,"../data/articles.xml.bz2")
-    download_file(WIKI_INDEX_URL, "../data/index.xml.bz2")
-    download_file(WIKI_ARTICLE_RSS_URL, "../data/articles.xml.bz2_rss.xml")
-    download_file(WIKI_INDEX_RSS_URL, "../data/indexes.xml.bz2_rss.xml")
-    # with open("../data/articles.xml.bz2","wb") as f:
+    download_file(WIKI_ARTICLE_URL,"../data/raw/articles.xml.bz2")
+    download_file(WIKI_INDEX_URL, "../data/raw/index.xml.bz2")
+    download_file(WIKI_ARTICLE_RSS_URL, "../data/raw/articles.xml.bz2_rss.xml")
+    download_file(WIKI_INDEX_RSS_URL, "../data/raw/indexes.xml.bz2_rss.xml")
+    # with open("../data/raw/articles.xml.bz2","wb") as f:
     #     f.write(articles.content)
-    # with open("../data/articles.xml.bz2_rss.xml","wb") as f:
+    # with open("../data/raw/articles.xml.bz2_rss.xml","wb") as f:
     #     f.write(articles_rss.content)
-    # with open("../data/index.xml.bz2","wb") as f:
+    # with open("../data/raw/index.xml.bz2","wb") as f:
     #     f.write(indexes.content)
-    # with open("../data/indexes.xml.bz2_rss.xml","wb") as f:
+    # with open("../data/raw/indexes.xml.bz2_rss.xml","wb") as f:
     #     f.write(indexes_rss.content)
 
 except HTTPError:

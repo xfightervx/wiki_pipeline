@@ -3,7 +3,7 @@ from pyspark.sql.types import StructField, StringType, StructType, ArrayType,Int
 import pyspark.sql.functions as F
 from pyspark.sql import DataFrame
 import tiktoken
-import pyarrow as pa
+import pandas as pd
 import pathlib
 import re
 import time
@@ -50,6 +50,13 @@ def read_parquet(filedir: str) -> DataFrame:
            .parquet(*paths))
     return df1
 
+_ENCODER = None
+
+def _get_encoder():
+    global _ENCODER
+    if _ENCODER is None:
+        _ENCODER = tiktoken.encoding_for_model("gpt-3.5-turbo")
+    return _ENCODER
 
 start_time = time.time()
 spark = (SparkSession.builder
@@ -59,7 +66,7 @@ spark = (SparkSession.builder
         #  .config("spark.python.profile", "true")
          .config("spark.pyarrow.enabled", "true")
          .config("spark.sql.execution.arrow.pyspark.enabled", "true")
-         .config("spark.sql.shuffle.partitions", "64")
+         .config("spark.sql.shuffle.partitions", "128")
          .config("spark.log.level", "ERROR")
          .getOrCreate())
 
@@ -68,42 +75,52 @@ paragraph_schema = StructType([
     StructField("title", StringType(), nullable=True),
     StructField("rank", IntegerType(), nullable=True),
 ])
-@F.udf(returnType=ArrayType(paragraph_schema))
-def process_text(text : str):
-    paragraphes = parse_sections(text)
-    for paragraph in paragraphes:
-        paragraph[0] = ref_processing(paragraph[0])
-    return paragraphes
+@F.pandas_udf(ArrayType(paragraph_schema))
+def process_text(texts: pd.Series) -> pd.Series:
+    """
+    Vectorised: receives a whole batch as a Series, returns a Series of lists.
+    Each element is a list of (text, title, rank) tuples.
+    Arrow batch transfer replaces Python row-by-row pickling.
+    """
+    def _process_one(text):
+        if text is None:
+            return []
+        paragraphs = parse_sections(text)
+        return [(ref_processing(p[0]), p[1], p[2]) for p in paragraphs]
+
+    return texts.apply(_process_one)
 
 
-local_encoder = tiktoken.encoding_for_model("gpt-3.5-turbo")
-encoder = spark.sparkContext.broadcast(local_encoder)
 CHUNK_SIZE = 512
 OVERLAP = 16
 STRIDE = CHUNK_SIZE - OVERLAP
 # tried using chonkie but it takes soo much ressources and crashes the systen not recommended
-@F.udf(returnType=ArrayType(StringType()))
-def chunk_text(text: str):
-    if text is None:
-        return []
+@F.pandas_udf(ArrayType(StringType()))
+def chunk_text(texts: pd.Series) -> pd.Series:
+    """
+    Vectorised chunking with tiktoken.
+    The encoder is instantiated once per worker process (module-level cache),
+    eliminating both broadcast serialization overhead and repeated construction.
+    """
+    enc = _get_encoder()
 
-    tokens = encoder.value.encode(text)
+    def _chunk_one(text):
+        if text is None:
+            return []
+        tokens = enc.encode(text)
+        chunks = []
+        for start in range(0, len(tokens), STRIDE):
+            chunk_tokens = tokens[start:start + CHUNK_SIZE]
+            if not chunk_tokens:
+                break
+            chunks.append(enc.decode(chunk_tokens))
+            if start + CHUNK_SIZE >= len(tokens):
+                break
+        return chunks
 
-    chunks = []
-    for start in range(0, len(tokens), STRIDE):
-        chunk_tokens = tokens[start:start + CHUNK_SIZE]
+    return texts.apply(_chunk_one)
 
-        if not chunk_tokens:
-            break
-        chunk_text = encoder.value.decode(chunk_tokens)
-        chunks.append(chunk_text)
-
-        if start + CHUNK_SIZE >= len(tokens):
-            break
-
-    return chunks
-
-df = read_parquet("data/")
+df = read_parquet("data/extracted")
 df = fit_schema(df)
 df = df.filter(~F.col("text").startswith("#REDIRECT"))
 df = (df
@@ -130,7 +147,7 @@ df_chunk = (df
 )
 df = df.drop("text", "paragraphes", "paragraphe_count", "par_pos", "paragraphe", "paragraphe_clean")
 df = df.drop_duplicates()
-print(df.count())      
-print(df_chunk.count()) 
+df.write.parquet("data/processed/metadata","overwrite")
+df_chunk.write.parquet("data/processed/chunks","overwrite")
 spark.stop()
 print(time.time() - start_time)

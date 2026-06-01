@@ -79,5 +79,6 @@ def process_raw(filepath: str ,indexes_path : str,) -> int:
         )
         p.start()
         processes.append(p)
+    return 0
 
-process_raw("../data/articles.xml.bz2","../data/index.xml.bz2")
+process_raw("../data/raw/articles.xml.bz2","../data/raw/index.xml.bz2")
