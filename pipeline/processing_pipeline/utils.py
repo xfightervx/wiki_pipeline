@@ -9,6 +9,7 @@ refs_regex = r"<ref[^\/]*?>.*?<\/ref>|\[\[.*?\]\]"
 first_pattern = re.compile(r"<ref[^\/]*?>.*?<\/ref>")
 ref_pattern = re.compile(refs_regex, re.DOTALL)
 
+
 header_pattern = re.compile(r"(==.*?==)")
 def arrow_to_spark_schema(arrow_schema: pa.Schema) -> StructType:
     type_map = {
